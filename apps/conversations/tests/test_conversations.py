@@ -1,5 +1,7 @@
 """Testes de conversas e mensagens (issue #15)."""
 
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase
 from django.urls import reverse
@@ -57,15 +59,18 @@ class ConversationTestCase(TestCase):
         resp = self.client_a.get(url)
         self.assertEqual(resp.status_code, 404)
 
-    def test_enviar_mensagem_persiste(self):
+    @patch("apps.rag.pipeline.retriever.retrieve", return_value=[])
+    def test_enviar_mensagem_persiste(self, _retrieve):
+        """A view delega ao pipeline: pergunta (RN09) + resposta de insuficiência."""
         conv = Conversation.objects.create(user=self.user_a, channel=Conversation.Channel.WEB)
         url = reverse("conversations:message_send", args=[conv.pk])
         resp = self.client_a.post(url, {"content": "Olá, tudo bem?"})
         self.assertEqual(resp.status_code, 302)
         msgs = conv.messages.all()
-        self.assertEqual(msgs.count(), 1)
-        self.assertEqual(msgs.first().role, Message.Role.USER)
-        self.assertEqual(msgs.first().content, "Olá, tudo bem?")
+        self.assertEqual(msgs.filter(role=Message.Role.USER).count(), 1)
+        pergunta = msgs.filter(role=Message.Role.USER).first()
+        self.assertEqual(pergunta.content, "Olá, tudo bem?")
+        self.assertEqual(msgs.filter(role=Message.Role.ASSISTANT).count(), 1)
 
     def test_mensagem_vazia_nao_cria(self):
         conv = Conversation.objects.create(user=self.user_a, channel=Conversation.Channel.WEB)
@@ -90,7 +95,8 @@ class ConversationTestCase(TestCase):
         self.assertEqual(resp.status_code, 404)
         self.assertEqual(conv_b.messages.count(), 0)
 
-    def test_htmx_retorna_parcial(self):
+    @patch("apps.rag.pipeline.retriever.retrieve", return_value=[])
+    def test_htmx_retorna_parcial(self, _retrieve):
         conv = Conversation.objects.create(user=self.user_a, channel=Conversation.Channel.WEB)
         url = reverse("conversations:message_send", args=[conv.pk])
         resp = self.client_a.post(

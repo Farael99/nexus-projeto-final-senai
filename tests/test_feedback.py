@@ -7,6 +7,8 @@ Cobre os critérios de aceitação:
 - aplicação via HTMX sem recarregar a página.
 """
 
+from unittest.mock import patch
+
 from django.test import RequestFactory, TestCase
 from django.template.loader import render_to_string
 from django.urls import reverse
@@ -15,6 +17,7 @@ from apps.accounts.models import User
 from apps.conversations.models import Conversation, Message
 from apps.feedback.models import Feedback
 from apps.knowledge.models import Chunk, Document
+from apps.rag.generator import GenerationResult
 from apps.rag.models import Retrieval
 
 
@@ -192,3 +195,60 @@ class ExibicaoFontesTests(BaseAvaliacaoTestCase):
 
         self.assertNotIn("<details", html)
         self.assertNotIn("Avalie esta resposta", html)
+
+
+class FluxoWebCompletoTests(BaseAvaliacaoTestCase):
+    """AC — o chat exibe fontes da resposta gerada e permite avaliar.
+
+    Caminho completo: pergunta no chat → pipeline RAG (mockado na borda
+    da busca e da LLM, sem rede) → resposta com auditoria RN09 → partial
+    com fontes expansíveis e formulário de avaliação.
+    """
+
+    def test_pergunta_no_chat_gera_resposta_com_fontes_e_avaliacao(self):
+        conversa = Conversation.objects.create(user=self.cliente)
+        self.client.login(username="cliente", password="senha-forte-123")
+        url = reverse("conversations:message_send", args=[conversa.pk])
+
+        with patch(
+            "apps.rag.pipeline.retriever.retrieve",
+            return_value=[
+                {
+                    "content": self.trecho.content,
+                    "source": self.documento.title,
+                    "score": 0.91,
+                    "chunk_id": self.trecho.pk,
+                }
+            ],
+        ), patch(
+            "apps.rag.pipeline.generator.generate_answer",
+            return_value=GenerationResult(
+                text="Você pode devolver em até 30 dias. [Fonte 1]",
+                model="modelo-teste",
+                latency_ms=1,
+                input_tokens=10,
+                output_tokens=10,
+            ),
+        ):
+            resposta = self.client.post(
+                url,
+                {"content": "Qual é a política de devolução?"},
+                HTTP_HX_REQUEST="true",
+            )
+
+        self.assertEqual(resposta.status_code, 200)
+
+        # RN09: pergunta e resposta persistidas, com fontes auditadas.
+        self.assertEqual(
+            conversa.messages.filter(role=Message.Role.USER).count(), 1
+        )
+        assistente = conversa.messages.get(role=Message.Role.ASSISTANT)
+        self.assertEqual(assistente.retrievals.count(), 1)
+
+        # US16: fontes visíveis na resposta exibida pelo chat.
+        self.assertContains(resposta, "Fontes da resposta")
+        self.assertContains(resposta, "Política de devolução")
+        self.assertContains(resposta, "Devolução permitida em até 30 dias.")
+
+        # US05: formulário de avaliação logo abaixo da resposta.
+        self.assertContains(resposta, "Avalie esta resposta")

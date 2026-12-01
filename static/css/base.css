@@ -302,6 +302,8 @@ h2 {
     display: grid;
     gap: var(--space-md);
     margin-block: var(--space-md);
+    padding: 0;
+    list-style: none;
 }
 
 .chat-mensagem {
